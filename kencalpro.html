@@ -2378,6 +2378,25 @@ document.addEventListener('click', function(e) {
 // "Total amount charged."
 let _rcptSplitLines = [];
 
+// Credits / refunds are stored as NEGATIVE amounts (so every total, subtotal and
+// the CSV net out automatically). money() shows them as -$12.34.
+function money(v) {
+  const n = parseFloat(v) || 0;
+  return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2, maximumFractionDigits:2});
+}
+function isCreditReceipt(r) { return (parseFloat(r && r.amount) || 0) < 0; }
+function onCreditToggle(checked) {
+  const lbl = document.getElementById('rcpt-amount-label');
+  const split = document.getElementById('rcpt-split-toggle');
+  const splitLbl = document.getElementById('rcpt-split-label');
+  const isEdit = !!document.getElementById('rcpt-edit-id').value;
+  if (lbl && !(split && split.checked)) lbl.textContent = checked ? 'Credit amount ($) — enter as a positive number' : 'Amount ($)';
+  // A credit is one line; splitting a credit across jobs is not supported (log one credit per job).
+  if (checked && split && split.checked) { split.checked = false; onSplitToggle(false); }
+  if (splitLbl) splitLbl.style.display = checked ? 'none' : 'flex';
+  const hint = document.getElementById('rcpt-credit-hint');
+  if (hint) hint.style.display = checked ? 'block' : 'none';
+}
 function blankSplitLine() { return {locId:'', locName:'', jobNumber:'', needsMatch:'', pretax:''}; }
 
 function onSplitToggle(checked) {
@@ -2757,7 +2776,7 @@ function renderMyReceipts(receipts) {
   list.innerHTML = receipts.map(r => {
     const d = ymdToLocalDate(r.expense_date);
     const dateLabel = d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
-    const amountLabel = r.amount != null ? `$${parseFloat(r.amount).toLocaleString('en-US',{minimumFractionDigits:2})}` : '—';
+    const amountLabel = r.amount != null ? money(r.amount) + (isCreditReceipt(r) ? ' (credit)' : '') : '—';
     const editable = canEditReceipt(r.created_at);
     const editBtn = editable ? `<button onclick="editReceipt(${r.id})" style="background:var(--navy);color:#fff;border:none;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;margin-top:8px;">Edit</button>` : '';
     return `<div class="card" style="margin-bottom:8px;padding:12px 14px;">
@@ -2786,7 +2805,8 @@ function editReceipt(id) {
   document.getElementById('rcpt-needs-match').value = r.needs_job_match ? 'true' : '';
   document.getElementById('rcpt-manual-job-row').style.display = 'none';
   document.getElementById('rcpt-vendor').value = r.vendor || '';
-  document.getElementById('rcpt-amount').value = r.amount || '';
+  document.getElementById('rcpt-amount').value = r.amount ? Math.abs(parseFloat(r.amount)) : '';
+  document.getElementById('rcpt-credit').checked = isCreditReceipt(r);
   selectMealCategoryValue(r.category || '');
   document.getElementById('rcpt-cardholder').value = r.cardholder_name || '';
   document.getElementById('rcpt-card-last4').value = r.card_last4 || '';
@@ -2802,6 +2822,7 @@ function editReceipt(id) {
   document.getElementById('rcpt-split-toggle').checked = false;
   document.getElementById('rcpt-split-toggle').disabled = !!r.split_group_id;
   onSplitToggle(false);
+  onCreditToggle(isCreditReceipt(r));
   const banner = document.getElementById('rcpt-split-edit-banner');
   if (r.split_group_id) {
     const ref = r.split_group_id.replace(/^SPLIT-/, '');
@@ -2841,6 +2862,7 @@ function resetReceiptForm() {
   document.getElementById('rcpt-manual-job-row').style.display = 'none';
   document.getElementById('rcpt-vendor').value = '';
   document.getElementById('rcpt-amount').value = '';
+  document.getElementById('rcpt-credit').checked = false;
   resetMealWizard();
   updateCategoryFormRules('');
   // Admin logging on someone else's behalf (from Receipts Log) must pick the
@@ -2855,6 +2877,7 @@ function resetReceiptForm() {
   onNoReceiptToggle(false);
   document.getElementById('rcpt-split-toggle').checked = false;
   document.getElementById('rcpt-split-toggle').disabled = false;
+  onCreditToggle(false);
   document.getElementById('rcpt-split-tax').value = '';
   document.getElementById('rcpt-drop-shipment').checked = false;
   document.getElementById('rcpt-split-edit-banner').style.display = 'none';
@@ -2895,9 +2918,12 @@ async function submitReceipt() {
 
   if (adminCardholderMissing()) { toast('Choose whose receipt this is'); document.getElementById('rcpt-cardholder-quickpick').focus(); return; }
   if (!expenseDate) { toast('Please select a date'); return; }
-  if (!amount || parseFloat(amount) <= 0) { toast('Please enter an amount'); return; }
+  if (!amount || isNaN(parseFloat(amount)) || parseFloat(amount) === 0) { toast('Please enter an amount'); return; }
   if (!category) { toast(document.getElementById('rcpt-category').value === MEAL_WIZARD_SENTINEL ? 'Please finish the meal questions above' : 'Please select a category'); return; }
   if (noteRequiredNow(category) && !document.getElementById('rcpt-notes').value.trim()) { toast('Please say who was there and why'); document.getElementById('rcpt-notes').focus(); return; }
+
+  // Credit checkbox (or a typed minus sign) -> store as a negative number.
+  const signedAmount = (document.getElementById('rcpt-credit').checked || parseFloat(amount) < 0) ? -Math.abs(parseFloat(amount)) : Math.abs(parseFloat(amount));
 
   const btn = document.getElementById('rcpt-submit-btn');
   btn.textContent = editId ? 'Saving…' : 'Submitting…';
@@ -2913,7 +2939,7 @@ async function submitReceipt() {
     location_name: document.getElementById('rcpt-loc-name').value || document.getElementById('rcpt-loc-search').value || null,
     needs_job_match: document.getElementById('rcpt-needs-match').value === 'true',
     vendor: vendor || null,
-    amount: parseFloat(amount),
+    amount: signedAmount,
     category: category,
     cardholder_name: document.getElementById('rcpt-cardholder').value || state.supervisor.name,
     card_last4: document.getElementById('rcpt-card-last4').value || null,
@@ -2952,7 +2978,7 @@ async function submitReceipt() {
     const d = ymdToLocalDate(expenseDate);
     const dateLabel = d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
     document.getElementById('rcpt-confirm-details').textContent =
-      `${payload.vendor || 'Receipt'} · $${parseFloat(amount).toLocaleString('en-US',{minimumFractionDigits:2})} · ${dateLabel}`;
+      `${payload.vendor || (signedAmount < 0 ? 'Credit' : 'Receipt')} · ${money(signedAmount)}${signedAmount < 0 ? ' credit' : ''} · ${dateLabel}`;
     document.getElementById('rcpt-confirm-back-btn').textContent = _rcptFormOrigin === 'log' ? 'Back to Receipts Log' : 'Back to my receipts';
 
     showScreen('s-receipts-confirm');
@@ -3263,8 +3289,8 @@ function filterReceiptsLog() {
   const sepRowsForTotal = totalAll ? [] : rows.filter(r => isSeparateStatementReceipt(r));
   const mainTotal = mainRowsForTotal.reduce((s,r) => s + (parseFloat(r.amount)||0), 0);
   const sepTotal = sepRowsForTotal.reduce((s,r) => s + (parseFloat(r.amount)||0), 0);
-  document.getElementById('rcptlog-total').textContent = `${rows.length} receipt${rows.length!==1?'s':''} · $${mainTotal.toLocaleString('en-US',{minimumFractionDigits:2})}` +
-    (sepTotal > 0 ? ` (+ $${sepTotal.toLocaleString('en-US',{minimumFractionDigits:2})} on separate-company statements, not included)` : '');
+  document.getElementById('rcptlog-total').textContent = `${rows.length} receipt${rows.length!==1?'s':''} · ${money(mainTotal)}` +
+    (sepTotal !== 0 ? ` (+ ${money(sepTotal)} on separate-company statements, not included)` : '');
 
   const list = document.getElementById('rcpt-log-list');
   if (!rows.length) { list.innerHTML = '<p style="color:var(--text2);font-size:14px;padding:8px;">No receipts match.</p>'; return; }
@@ -3275,7 +3301,7 @@ function filterReceiptsLog() {
   list.innerHTML = rows.map(r => {
     const d = ymdToLocalDate(r.expense_date);
     const dateLabel = d.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
-    const amountLabel = `$${parseFloat(r.amount||0).toLocaleString('en-US',{minimumFractionDigits:2})}`;
+    const amountLabel = money(r.amount) + (isCreditReceipt(r) ? ' (credit)' : '');
     const catNames = (r.category && !allCatNames.includes(r.category)) ? [r.category, ...allCatNames] : allCatNames;
     const catOptions = catNames.map(n => `<option value="${n.replace(/"/g,'&quot;')}"${n === r.category ? ' selected' : ''}>${n}</option>`).join('');
     const cardLabel = r.card_last4 ? ` · •••• ${r.card_last4}` : '';
@@ -3308,7 +3334,7 @@ async function changeReceiptCategory(id, selectEl) {
   const newCat = selectEl.value;
   if (!r || !newCat || newCat === r.category) return;
   if (!(state.supervisor && state.supervisor.receipts_admin)) { toast('Admins only'); filterReceiptsLog(); return; }
-  const amt = `$${parseFloat(r.amount||0).toLocaleString('en-US',{minimumFractionDigits:2})}`;
+  const amt = money(r.amount) + (isCreditReceipt(r) ? ' (credit)' : '');
   if (!confirm(`Change category for ${r.vendor || 'this receipt'} (${amt}, ${cardholderKey(r)})\nfrom "${r.category || '—'}" to "${newCat}"?`)) { selectEl.value = r.category || ''; return; }
   try {
     const res = await fetch(SUPABASE_URL + `/rest/v1/kencal_receipts?id=eq.${id}`, {
@@ -3332,7 +3358,7 @@ async function deleteReceiptFromLog(id) {
   const r = _allReceipts.find(x => x.id === id);
   if (!r) return;
   if (!(state.supervisor && state.supervisor.receipts_admin)) { toast('Admins only'); return; }
-  const amt = `$${parseFloat(r.amount||0).toLocaleString('en-US',{minimumFractionDigits:2})}`;
+  const amt = money(r.amount) + (isCreditReceipt(r) ? ' (credit)' : '');
   const dLabel = ymdToLocalDate(r.expense_date).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
   if (!confirm(`Permanently delete this receipt?\n\n${r.vendor || '—'} · ${amt}\n${dLabel} · ${cardholderKey(r)}\n\nThis cannot be undone.`)) return;
   let ids = [id];
@@ -3545,7 +3571,7 @@ async function togglePushReceipt(id, cb) {
     const end = cycleEndFor(group, r.expense_date);
     if (!end) { toast("Add this statement's closing date first (Statement Cycles button)."); cb.checked = false; return; }
     const eff = addDaysYmd(end, 1);
-    const amt = `$${parseFloat(r.amount||0).toLocaleString('en-US',{minimumFractionDigits:2})}`;
+    const amt = money(r.amount) + (isCreditReceipt(r) ? ' (credit)' : '');
     let msg = `Push ${r.vendor || 'this receipt'} (${amt}, ${niceDate(r.expense_date, true)}) to the next statement cycle?\n\nIt will drop off the report for the cycle closing ${niceDate(end, true)} and appear in the next one.`;
     if (eff.slice(0,4) !== r.expense_date.slice(0,4)) msg += `\n\nYEAR-END WARNING: this moves the charge into ${eff.slice(0,4)}. A charge made in ${r.expense_date.slice(0,4)} normally belongs in ${r.expense_date.slice(0,4)}'s books for tax purposes. Continue?`;
     if (!confirm(msg)) { cb.checked = false; return; }
@@ -3724,7 +3750,7 @@ function generateReceiptsPdfReport() {
   const grandTotal = rows.reduce((s,r) => s + (parseFloat(r.amount)||0), 0);
   const otherGrandTotal = otherRows.reduce((s,r) => s + (parseFloat(r.amount)||0), 0);
 
-  const fmt = n => `$${(n||0).toLocaleString('en-US',{minimumFractionDigits:2, maximumFractionDigits:2})}`;
+  const fmt = n => money(n);
   const dateLabel = d => { const dt = new Date(d + 'T00:00:00'); return dt.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}); };
   const splitBadge = r => r.split_group_id ? ` <span style="color:var(--navy);font-weight:700;">(🔗 split ${r.split_group_id.replace(/^SPLIT-/,'')})</span>` : '';
 
@@ -4533,7 +4559,7 @@ async function deleteRecurringCharge(id) {
         <label class="field-label">Date on receipt</label>
         <input type="date" id="rcpt-date">
       </div>
-      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;background:#F4F5F7;border-radius:10px;padding:10px 12px;">
+      <label id="rcpt-split-label" style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;background:#F4F5F7;border-radius:10px;padding:10px 12px;">
         <input type="checkbox" id="rcpt-split-toggle" onchange="onSplitToggle(this.checked)" style="margin-top:2px;">
         <span>🔀 Split this receipt across multiple jobs <span style="color:var(--text2);">(one purchase, costs coded to more than one job)</span></span>
       </label>
@@ -4561,7 +4587,7 @@ async function deleteRecurringCharge(id) {
       <div class="input-row">
         <div class="input-group">
           <label class="field-label" id="rcpt-amount-label">Amount ($)</label>
-          <input type="number" id="rcpt-amount" placeholder="0.00" step="0.01" min="0" oninput="updateSplitCalc()">
+          <input type="number" id="rcpt-amount" placeholder="0.00" step="0.01" oninput="updateSplitCalc()">
         </div>
         <div class="input-group">
           <label class="field-label">Category</label>
@@ -4570,6 +4596,11 @@ async function deleteRecurringCharge(id) {
           <div id="rcpt-gas-hint" style="display:none;font-size:11px;color:var(--text2);margin-top:4px;line-height:1.4;">If you enter a job, this goes to that job. With no job it is recorded as an indirect expense (job 90).</div>
         </div>
       </div>
+      <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-top:8px;cursor:pointer;">
+        <input type="checkbox" id="rcpt-credit" onchange="onCreditToggle(this.checked)" style="margin-top:2px;">
+        <span>↩ This is a <b>credit / refund</b> <span style="color:var(--text2);">(money coming back to the card)</span></span>
+      </label>
+      <div id="rcpt-credit-hint" style="display:none;font-size:11px;color:var(--text2);margin:4px 0 0 26px;line-height:1.4;">Enter the amount as a positive number. It is saved as a credit (negative) and reduces the totals. Use the same category and job as the original purchase so it posts back to the same GL.</div>
       <div id="rcpt-meal-wizard" style="display:none;margin-top:12px;padding:12px;background:#F4F5F7;border-radius:10px;">
         <div id="rcpt-meal-wizard-body"></div>
         <div id="rcpt-meal-result" style="display:none;font-size:13px;font-weight:600;color:var(--navy);margin-top:8px;">
