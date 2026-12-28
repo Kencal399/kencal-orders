@@ -3176,16 +3176,21 @@ function hasIndirectRule(cat) { return !!indirectGlFor(cat); }
 //     it keeps an entered job);
 //   - Meals - Existing Customer: job -> 4093 + job; no job -> 4540 flagged NEEDS MATCH
 //     so Mary can follow up (the wizard sets the flag).
-// Always (old and new receipts): Drop Shipment (1201) and Amex Clearing (2501)
+// Always (old and new receipts): Drop Shipment (1210) and Amex Clearing (2501)
 // show [NONE] as the job.
-const NO_JOB_CATEGORY_DEFAULTS = { 'drop shipment': '1201', 'amex clearing': '2501' };
+const NO_JOB_CATEGORY_DEFAULTS = { 'drop shipment': '1210', 'amex clearing': '2501' };
 const NO_JOB_LABEL = '[NONE]';
 const JOB_KEEPING_OVERHEAD_CATS = ['Meals Expense (50% Deductible)'];
 function effectiveGlJob(r, glByCat) {
   const rawCatGl = ((glByCat && glByCat[r.category]) || '');
   const noJobKey = String(r.category || '').trim().toLowerCase();
   if (Object.prototype.hasOwnProperty.call(NO_JOB_CATEGORY_DEFAULTS, noJobKey)) {
-    return { gl: rawCatGl || NO_JOB_CATEGORY_DEFAULTS[noJobKey], job: NO_JOB_LABEL };
+    // GL Codes table wins: look in the "with a job" box first, then the "no job
+    // (indirect)" box (Drop Shipment keeps its 1210 there). The built-in default
+    // is only a fallback when both boxes are blank.
+    const rowGl = categoryRow(r.category);
+    const indBox = rowGl && rowGl.indirect_gl ? String(rowGl.indirect_gl).trim() : '';
+    return { gl: rawCatGl || indBox || NO_JOB_CATEGORY_DEFAULTS[noJobKey], job: NO_JOB_LABEL };
   }
   const catGl = rawCatGl || (isGasCategory(r.category) ? GAS_DIRECT_GL_DEFAULT : '');
   const job = r.job_number ? String(r.job_number).trim() : '';
